@@ -3,8 +3,15 @@ import matplotlib.pyplot as plt
 import numpy as np
 import trimesh
 import plotly.graph_objects as go
+import pandas as pd
 
 st.title("3D Darstellung")
+
+#importing test ai csv file from folder testData in Frontend 
+df = pd.read_csv("testData/motionTest.csv")
+
+#calculating t max for slider
+t_max = int(df["time_s"].max())
 
 #loading stl model into python
 mesh = trimesh.load_mesh("../Silicia4_optimized.stl")
@@ -13,10 +20,30 @@ vertices = mesh.vertices
 faces = mesh.faces
 
 #test slider
-yaw = st.slider("yaw [°]",-180,180,0)
-roll = st.slider("roll [°]",-180,180,0)
-
+#yaw = st.slider("yaw [°]",-180,180,0)
+#roll = st.slider("roll [°]",-180,180,0)
 #degrees into radiants
+#yaw_rad = np.radians(yaw)
+#roll_rad = np.radians(roll)
+
+
+#slider for time
+time = st.slider(
+    "Zeit [s]",
+    min_value=0,
+    max_value=t_max,
+    value=0,
+    step=1
+)
+
+#loading correct values for selected time
+row = df.loc[df["time_s"]== time].iloc[0] 
+
+#writing current values into variables, using row[]
+yaw = row["yaw_deg"]
+roll = row["roll_deg"]
+
+#translating degree values into rad
 yaw_rad = np.radians(yaw)
 roll_rad = np.radians(roll)
 
@@ -64,3 +91,44 @@ fig.update_layout(
 
 #displaying it using streamlit
 st.plotly_chart(fig, use_container_width=True)
+
+#map implementation
+st.subheader("GPS")
+
+#line of all points of data until current time in slider
+map_def = df.loc[
+    df["time_s"] <= time,
+    ["latitude_deg","longitude_deg"]
+                 ].copy()
+
+#changing columns in st map
+map_def.columns = ["lat", "long"]
+
+#color and size of trail
+map_def["color"] = "#3388ff"
+map_def["size"] = 20
+
+
+current_position=pd.DataFrame({
+    "lat": [row["latitude_deg"]],
+    "long":[row["longitude_deg"]],
+    "color": ["#ff0000"],
+    "size":[100]
+})
+
+#adding current position to streamlit map
+map_def = pd.concat(
+    [map_def, current_position],
+    ignore_index=True
+)
+
+#displaying map in streamlit with st.map
+st.map(
+    map_def,
+    latitude="lat",
+    longitude="long",
+    color="color",
+    size="size",
+    zoom=12
+
+)
