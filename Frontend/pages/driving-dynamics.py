@@ -19,13 +19,8 @@ mesh = trimesh.load_mesh("../Silicia4_optimized.stl")
 vertices = mesh.vertices
 faces = mesh.faces
 
-#test slider
-#yaw = st.slider("yaw [°]",-180,180,0)
-#roll = st.slider("roll [°]",-180,180,0)
-#degrees into radiants
-#yaw_rad = np.radians(yaw)
-#roll_rad = np.radians(roll)
-
+#columns for streamlit layout
+col1, col2 = st.columns([1,1])
 
 #slider for time
 time = st.slider(
@@ -89,11 +84,8 @@ fig.update_layout(
     margin=dict(l=0, r=0, t=0, b=0)
 )
 
-#displaying it using streamlit
-st.plotly_chart(fig, use_container_width=True)
 
-#map implementation
-st.subheader("GPS")
+
 
 #line of all points of data until current time in slider
 map_def = df.loc[
@@ -113,7 +105,7 @@ current_position=pd.DataFrame({
     "lat": [row["latitude_deg"]],
     "long":[row["longitude_deg"]],
     "color": ["#ff0000"],
-    "size":[100]
+    "size":[90]
 })
 
 #adding current position to streamlit map
@@ -122,13 +114,43 @@ map_def = pd.concat(
     ignore_index=True
 )
 
+
+
+
+with col1:
+#displaying it using streamlit
+    st.subheader("Beschleunigung")
+    st.plotly_chart(fig, use_container_width=True)
+
+with col2:
+#map implementation
+    st.subheader("GPS")
 #displaying map in streamlit with st.map
-st.map(
+    st.map(
     map_def,
     latitude="lat",
     longitude="long",
     color="color",
     size="size",
-    zoom=12
+    zoom=14
 
 )
+ 
+    g_value = 0.2
+    fig =go.Figure(go.Indicator(
+    mode="gauge+number",
+    value=g_value,
+    title={"text":"x Beschleunigung"},
+    number={"suffix":"G"},
+    gauge={
+        "axis":{"range": [-1,1]},
+        "bar":{"color": "blue"},
+        "steps": [
+            {"range": [-1,-0.5],"color":"red"},
+            {"range": [-0.5,0.5],"color":"orange"},
+            {"range": [0.5,1],"color":"red"}
+
+        ]
+    }
+))
+

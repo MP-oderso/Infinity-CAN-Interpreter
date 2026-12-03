@@ -10,10 +10,14 @@ y1 = x**2
 y2 = x-4
 y3 = x-1
 
+#tabs are used to organize columns
+
+
 #1st row for temperature graphs
 st.subheader("Temperatur Werte")
 #column definition for layout of battery cell temperature graphs
 col1, col2, col3 = st.columns(3)
+
 with col1:
     fig1, ax = plt.subplots()
     ax.plot(x,y1)
