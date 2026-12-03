@@ -233,3 +233,4 @@ temp/*
 eigeneszeug/
 sorted_data/*
 !sorted_data/.gitkeep
+logs/*
