@@ -1,4 +1,4 @@
-import Datenverarbeitung.dielen as pu
+import Datenverarbeitung.dielen2 as pu
 
 class Application:
     def __init__(self, name, version,description, developers, maintainer, tags):
@@ -17,6 +17,5 @@ def status(self):
     )
 
 if __name__ == "__main__":
-    umwandler = pu.ParquetUmwandlung()     #standarmäßig wird die Filterung durchgeführt, kann aber durch filterung=False deaktiviert werden
-   #umwandler = pu.ParquetUmwandlung(filterung=False)  #wenn man die Filterung deaktivieren möchte, kann man dies hier tun
-    umwandler.alle_mat_zu_parquet()
+    pu.alle_mat_zu_parquet()                   # Filterung an -> sorted_data
+    # pu.alle_mat_zu_parquet(filterung=False)  # Filterung aus -> data
