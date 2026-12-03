@@ -4,8 +4,17 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import h5py
 import pyarrow.compute as pc
+from Extern.Sharepoint.sharepoint_public_sync import SharePointClient, safe_target
 
+spc = SharePointClient(timeout=60)
 root_path = Path(__file__).resolve().parent.parent
+
+url = "https://hochschulekempten-my.sharepoint.com/:f:/g/personal/stmmseif_hochschulekempten_onmicrosoft_com/IgDZN0bQJv3pQarjiJU8889jAQrw3zdKSNzvk75zhwHT6-Q?e=oMu64C"
+
+#Test zur Nutzung von Sharepoint mit Auflistung aller Dateien und Ignorieren von den Sim Daten
+for pfad in sorted(spc.list_files(url)):
+    if pfad.lower().endswith(".mat") and "sim" not in pfad.lower():
+        print(pfad)
 
 @dataclass
 class ParquetUmwandlung:
@@ -107,6 +116,6 @@ class ParquetUmwandlung:
             self.mat_zu_parquet(mat_datei)
 
 if __name__ == "__main__":
-    umwandler = ParquetUmwandlung()
-    umwandler.alle_mat_zu_parquet(filterung=False)
+    umwandler = ParquetUmwandlung(filterung=False)
+    umwandler.alle_mat_zu_parquet()
 
