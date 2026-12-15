@@ -1,4 +1,4 @@
-import Datenverarbeitung.dielen2 as pu
+import Datenverarbeitung.dielen as pu
 
 class Application:
     def __init__(self, name, version,description, developers, maintainer, tags):
@@ -17,5 +17,5 @@ def status(self):
     )
 
 if __name__ == "__main__":
-    pu.alle_mat_zu_parquet()                   # Filterung an -> sorted_data
-    # pu.alle_mat_zu_parquet(filterung=False)  # Filterung aus -> data
+    pu.ParquetUmwandlung().alle_mat_zu_parquet()                   # Filterung an -> sorted_data
+    # pu.ParquetUmwandlung(filterung=False).alle_mat_zu_parquet()  # Filterung aus -> data
