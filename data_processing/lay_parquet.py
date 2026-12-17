@@ -7,6 +7,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import h5py
 import pyarrow.compute as pc
+import numpy as np
 
 # Import works both when started directly and via application.py
 try:
@@ -99,67 +100,41 @@ class ParquetConverter:
         return self.parquet_dir / parquet_name
 
     def mat_to_parquet(self, mat_file: Path, name=None, wanted=None):
-        signal, time, value = [], [], []
+        # Every signal is downsampled on its own right after reading, so only the small
+        # result has to be kept in memory (big files have more than 100 million values).
+        names, counts, times, values = [], [], [], []
         with h5py.File(mat_file, "r") as mat:
             for signal_name, data in mat.items():
                 # only keep signals from the CSV (if a list was passed)
                 if wanted is not None and signal_name not in wanted:
                     continue
-                signal.extend([signal_name] * data.shape[1])
-                time.extend((data[0] - self.MAT_T_OFFSET) * self.MS_PER_DAY)
-                value.extend(data[1])
+                time = ((data[0] - self.MAT_T_OFFSET) * self.MS_PER_DAY).astype(np.int64)
+                value = data[1]
 
-        if not signal:
+                # downsampling: only the first value in each 50 ms window is kept
+                order = np.argsort(time, kind="stable")
+                time, value = time[order], value[order]
+                _, first = np.unique(time // self.samplerate, return_index=True)
+                if len(first) == 0:
+                    continue
+
+                names.append(signal_name)
+                counts.append(len(first))
+                times.append(time[first])
+                values.append(value[first])
+
+        if not names:
             return None, set()
 
         # columns of the Parquet files: signal / time / value
+        # the signal column is stored as a dictionary (number per row + list of names),
+        # one string per row would be too big for pyarrow with large files
+        signal_numbers = np.repeat(np.arange(len(names), dtype=np.int32), counts)
         table = pa.table(
             {
-                "signal": signal,
-                "time": pa.array(time, type = pa.int64()).cast(pa.timestamp("ms")),
-                "value": pc.round(pa.array(value, type = pa.float64()), ndigits=3),
-            }
-        )
-
-        # downsampling: only the first value of every signal in each 50 ms window is kept
-        _sorted = table.sort_by(
-            [
-                ("signal", "ascending"),
-                ("time", "ascending"),
-            ]
-        )
-
-        _time_ms = pc.cast(_sorted["time"], pa.int64())
-
-        _bucket_ms = pa.array(
-            [
-                (t // self.samplerate) * self.samplerate
-                for t in _time_ms.to_pylist()
-            ],
-            type=pa.int64(),
-        )
-
-        _sorted = _sorted.append_column("_bucket_ms", _bucket_ms)
-
-        grouped = (
-            _sorted
-            .group_by(
-                ["signal", "_bucket_ms"],
-                use_threads=False,
-            )
-            .aggregate(
-                [
-                    ("time", "first"),
-                    ("value", "first"),
-                ]
-            )
-        )
-
-        table = pa.table(
-            {
-                "signal": grouped["signal"],
-                "time": grouped["time_first"],
-                "value": grouped["value_first"],
+                "signal": pa.DictionaryArray.from_arrays(signal_numbers, names),
+                "time": pa.array(np.concatenate(times)).cast(pa.timestamp("ms")),
+                "value": pc.round(pa.array(np.concatenate(values)), ndigits=3),
             }
         )
 
@@ -178,7 +153,7 @@ class ParquetConverter:
         )
 
         print(f"File created: {target_path}")
-        return target_path, set(signal)
+        return target_path, set(names)
 
     def convert_all(self, on_progress=None):
         # scans the OneDrive and converts every file that is not converted yet
