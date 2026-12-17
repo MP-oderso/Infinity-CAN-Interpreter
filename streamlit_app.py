@@ -8,10 +8,11 @@ First the OneDrive is scanned. The status of every file comes from the database
 by default everything that is not converted yet is selected.
 
 Progress bar: instead of a green bar, the area gets covered with parquet. As soon
-as the file list is known, a pile with two planks per file (one for the download,
-one for the conversion) falls down from above and lands below the bar. With every
-step the top plank is taken from the pile and laid on the floor, column by column
-from left to right.
+as the files are selected, a pile of planks falls down from above and lands below
+the bar. Every file has two steps (download and conversion). With every step the
+top planks are taken from the pile and laid on the floor, column by column from
+left to right. With many files that is one plank per step, with few files several,
+so the floor always has enough planks for a real parquet pattern.
 """
 
 from functools import lru_cache
@@ -33,10 +34,24 @@ PILE_SLOPE = 0.4          # steepness of the pile (height / half width)
 PILE_FILL = 0.25          # share of the plank area the pile needs, the planks lie behind each other
 PILE_SINK = 0.6           # how far a plank sinks in between the planks below it (share of its thickness)
 MAX_PILE_THICKNESS = 12   # thicker planks (only with very few files) are drawn smaller in the pile
+MIN_PLANKS = 180          # fewer planks do not give a real parquet pattern in the bar
+MAX_PLANKS = 300          # more planks would only be a few pixels wide
+MAX_PER_COLUMN = 3        # at most 3 planks above each other
+MIN_LENGTH = BAR_HEIGHT / 4               # no plank is shorter than a quarter of the bar height
+MIN_JOINT_OFFSET = 0.12 * BAR_HEIGHT      # distance between the joints of neighbouring columns
 FALL_SPREAD = 1.5         # seconds between the first and the last plank landing on the pile
 FALL_DURATION = 0.6       # seconds one plank needs to fall
 WOOD_COLORS = ["#BA7517", "#EF9F27", "#854F0B", "#C8862A", "#E0A04A", "#9C5F14"]
 JOINT_COLOR = "#4a2a05"
+
+
+def plank_count(total):
+    # number of planks on the floor: one plank per step if there are enough steps,
+    # with few files every step lays several planks, so the floor still looks like parquet
+    if total >= MAX_PLANKS:
+        return MAX_PLANKS
+    per_step = math.ceil(MIN_PLANKS / total)
+    return total * per_step
 
 
 @lru_cache(maxsize=4)
@@ -44,28 +59,63 @@ def build_planks(count, seed=31):
     # Floor with exactly 'count' planks. Planks run vertically, the joints are
     # staggered. Fixed seed, so floor and pile look the same on every update.
     rng = random.Random(seed)
-    plank_area = BAR_WIDTH * BAR_HEIGHT / count
-    plank_width = (plank_area / 3.5) ** 0.5            # planks roughly 3.5 times as long as wide
-    columns = max(1, min(count, round(BAR_WIDTH / plank_width)))
+    # on average two planks per column, so there are columns with 1, 2 and 3 planks
+    columns = max(math.ceil(count / MAX_PER_COLUMN), min(count, round(count / 2)))
     column_width = BAR_WIDTH / columns
 
-    # spread the planks over the columns, the extra planks go into random columns
-    per_column = [count // columns] * columns
-    for c in rng.sample(range(columns), count % columns):
+    # every column gets at least one plank, the rest is spread randomly. A column only gets
+    # a third plank if its neighbours do not have three, otherwise the joints of both
+    # columns would be at almost the same height.
+    per_column = [1] * columns
+    extra = count - columns
+    for _ in range(1000 * count):
+        if extra == 0:
+            break
+        c = rng.randrange(columns)
+        neighbours = per_column[max(0, c - 1):c] + per_column[c + 1:c + 2]
+        if per_column[c] == MAX_PER_COLUMN or (per_column[c] == MAX_PER_COLUMN - 1 and MAX_PER_COLUMN in neighbours):
+            continue
         per_column[c] += 1
+        extra -= 1
 
     planks = []
+    previous_column, previous_joints = [], []
     for c, k in enumerate(per_column):
-        weights = [0.6 + rng.random() * 0.8 for _ in range(k)]
-        y = 0
-        for weight in weights:
-            length = BAR_HEIGHT * weight / sum(weights)
-            planks.append({"x": c * column_width, "y": y, "w": column_width, "h": length,
-                           "color": rng.choice(WOOD_COLORS)})
-            y += length
+        joints = place_joints(k, previous_joints, rng)
+        edges = [0.0] + joints + [BAR_HEIGHT]
+        column = []
+        for top, bottom in zip(edges, edges[1:]):
+            # a plank never has the colour of a plank it touches: the one above it and
+            # the planks of the column before at the same height
+            touching = [p["color"] for p in previous_column if p["y"] < bottom and top < p["y"] + p["h"]]
+            if column:
+                touching.append(column[-1]["color"])
+            color = rng.choice([wood for wood in WOOD_COLORS if wood not in touching])
+            column.append({"x": c * column_width, "y": top, "w": column_width, "h": bottom - top,
+                           "color": color})
+        planks.extend(column)
+        previous_column, previous_joints = column, joints
 
     build_pile(planks, rng)
     return planks
+
+
+def place_joints(k, previous_joints, rng):
+    # heights of the k-1 joints in a column of k planks: random, but no plank is shorter
+    # than MIN_LENGTH and the joints are not next to the joints of the column before
+    best, best_gap = [], -1.0
+    for _ in range(50):
+        joints, top = [], 0.0
+        for i in range(k - 1):
+            lowest = BAR_HEIGHT - (k - 1 - i) * MIN_LENGTH     # leave room for the planks below
+            top = rng.uniform(top + MIN_LENGTH, lowest)
+            joints.append(top)
+        gap = min((abs(j - p) for j in joints for p in previous_joints), default=BAR_HEIGHT)
+        if gap >= MIN_JOINT_OFFSET:
+            return joints
+        if gap > best_gap:
+            best, best_gap = joints, gap
+    return best
 
 
 def build_pile(planks, rng):
@@ -150,31 +200,35 @@ def svg_plank(x, y, w, h, color, extra=""):
 
 def parquet_bar_html(done, total, text="", new_from=None, fall_elapsed=None):
     # done/total    = finished steps / all steps
-    # new_from      = floor planks from this index on are new and rise in from the pile
+    # new_from      = step of the last update, the planks laid since then rise in from the pile
     # fall_elapsed  = seconds since the pile appeared, while it is small the pile is still falling
     floor_parts, pile_parts = [], []
+    count = laid = 0
 
     if total > 0:
-        planks = build_planks(total)
+        count = plank_count(total)
+        planks = build_planks(count)
         done = max(0, min(done, total))
+        laid = done * count // total                    # planks on the floor
         if new_from is None:
             new_from = done
+        new_from = new_from * count // total
 
         # planks already laid on the floor
-        for i, p in enumerate(planks[:done]):
+        for i, p in enumerate(planks[:laid]):
             extra = ' class="new"' if i >= new_from else ""
             floor_parts.append(svg_plank(p["x"], p["y"], p["w"], p["h"], p["color"], extra))
 
         # the remaining planks lie in the pile below the bar, drawn from the bottom up
         falling = fall_elapsed is not None and fall_elapsed < FALL_SPREAD + FALL_DURATION
-        for p in sorted(planks[done:], key=lambda q: q["pile_order"]):
+        for p in sorted(planks[laid:], key=lambda q: q["pile_order"]):
             length, thickness = p["pile_size"]
             cx, cy = p["pile_x"], p["pile_y"]
             plank = svg_plank(cx - length / 2, cy - thickness / 2, length, thickness, p["color"],
                               f' transform="rotate({p["pile_angle"]:.0f} {cx:.1f} {cy:.1f})"')
             if falling:
                 # bottom planks land first; a negative delay continues an animation that already started
-                delay = p["pile_order"] / total * FALL_SPREAD - fall_elapsed
+                delay = p["pile_order"] / count * FALL_SPREAD - fall_elapsed
                 plank = f'<g class="fall" style="animation-delay: {delay:.2f}s">{plank}</g>'
             pile_parts.append(plank)
 
@@ -195,7 +249,7 @@ def parquet_bar_html(done, total, text="", new_from=None, fall_elapsed=None):
     svg_base64 = base64.b64encode(svg.encode("utf-8")).decode("ascii")
 
     percent = 100 * done / total if total else 0
-    left = total - done
+    left = count - laid
     left_text = f" · {left} {'plank' if left == 1 else 'planks'} left" if total else ""
     return f"""
 <div style="display: flex; justify-content: space-between; font-size: 14px; margin-bottom: 6px; opacity: 0.8;">
