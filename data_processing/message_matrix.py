@@ -12,7 +12,7 @@ Reads the Parquet files of a test day with DuckDB and stores the signals in data
 - Data is loaded on first access and only for the requested device. unload() frees the memory.
 
 Example:
-    day = ParquetReader(downsampling=True).read_test_day("2026-09-13")   # True: sorted_data, False: data
+    day = ParquetReader().read_test_day("2026-09-13")   # reads from sorted_data
     m = day["IMU"].data1_Acc_Y               # [(time, value), ...]
     m["time"], m["value"]                    # times only / values only
     day["IMU"].units["data1_Acc_Y"]          # "m/s²"
@@ -25,6 +25,7 @@ from __future__ import annotations
 import csv
 import keyword
 import re
+import tempfile
 from dataclasses import dataclass, field, fields, make_dataclass
 from pathlib import Path
 from typing import ClassVar
@@ -127,13 +128,12 @@ class TestDay:
 
 @dataclass
 class ParquetReader:
-    downsampling: bool = True                        # same as ParquetConverter: True -> sorted_data, False -> data
-    parquet_dir: Path | None = None                  # empty -> folder matching downsampling
+    parquet_dir: Path = root_path / "sorted_data"    # Parquet files written by lay_parquet.py
     signal_list: Path = root_path / "CAN_Signalverzeichnis.csv"
-    spill_dir: Path = root_path / "temp" / "duckdb"  # used if RAM is not enough while sorting
+    spill_dir: Path = Path(tempfile.gettempdir()) / "duckdb_spill"  # used if RAM is not enough while sorting
 
     def __post_init__(self):
-        self.parquet_dir = Path(self.parquet_dir or root_path / ("sorted_data" if self.downsampling else "data"))
+        self.parquet_dir = Path(self.parquet_dir)
         self.con = duckdb.connect(config={"temp_directory": str(self.spill_dir)})
         self.classes: dict[str, type[CanDevice]] = {}   # device -> dataclass
         self.signal_device: dict[str, str] = {}         # signal name -> device

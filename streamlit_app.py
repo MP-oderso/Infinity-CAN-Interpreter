@@ -3,6 +3,10 @@ Streamlit app for the conversion of the OneDrive .mat files to Parquet.
 
 Start:  streamlit run streamlit_app.py
 
+First the OneDrive is scanned. The status of every file comes from the database
+(conversions.sqlite in sorted_data). Then test days and sessions can be chosen,
+by default everything that is not converted yet is selected.
+
 Progress bar: instead of a green bar, the area gets covered with parquet. As soon
 as the file list is known, a pile with two planks per file (one for the download,
 one for the conversion) falls down from above and lands below the bar. With every
@@ -18,7 +22,7 @@ import time
 
 import streamlit as st
 
-from data_processing.lay_parquet import ParquetConverter
+from data_processing.lay_parquet import ParquetConverter, TODO_STATUS
 
 BAR_WIDTH = 720
 BAR_HEIGHT = 56
@@ -201,18 +205,119 @@ def parquet_bar_html(done, total, text="", new_from=None, fall_elapsed=None):
 """
 
 
+STATUS_LABELS = {
+    "new": "🆕 new",
+    "changed": "🔄 changed on the OneDrive",
+    "failed": "❌ failed",
+    "parquet deleted": "🗑️ Parquet file deleted",
+    "converted": "✅ converted",
+    "no signals": "⚪ no wanted signals",
+}
+
+
+def count_todo(files):
+    return len([f for f in files if f["status"] in TODO_STATUS])
+
+
+def files_text(files):
+    # e.g. "1 file, 1 to do" or "5 files, 2 to do"
+    n = len(files)
+    return f"{n} {'file' if n == 1 else 'files'}, {count_todo(files)} to do"
+
+
+def file_table(files):
+    rows = []
+    for f in files:
+        rows.append({
+            "Day": f["day"],
+            "Session": f["session"],
+            "File": f["path"].split("/")[-1],
+            "Status": STATUS_LABELS.get(f["status"], f["status"]),
+            "Size (MB)": round(f["size"] / 1e6, 1),
+            "Error": f.get("error") or "",
+        })
+    return rows
+
+
+def session_table(files):
+    # one row per session: how many files are done and how many still have to be converted
+    rows = {}
+    for f in files:
+        row = rows.setdefault(f["session"], {"Day": f["day"], "Session": f["session"],
+                                             "Files": 0, "Done": 0, "To do": 0, "Size (MB)": 0.0})
+        row["Files"] += 1
+        row["Size (MB)"] += f["size"] / 1e6
+        if f["status"] in TODO_STATUS:
+            row["To do"] += 1
+        else:
+            row["Done"] += 1
+    for row in rows.values():
+        row["Size (MB)"] = round(row["Size (MB)"])
+    return list(rows.values())
+
+
+def show_overview(placeholder, files):
+    # status of all files before the download, drawn into a placeholder so it can be updated afterwards
+    with placeholder.container():
+        todo = count_todo(files)
+        col1, col2, col3 = st.columns(3)
+        col1.metric("Files on the OneDrive", len(files))
+        col2.metric("Done", len(files) - todo)
+        col3.metric("To do", todo)
+        st.dataframe(session_table(files), hide_index=True, width="stretch")
+        with st.expander("Status of all files"):
+            st.dataframe(file_table(files), hide_index=True, width="stretch")
+
+
 def main(converter=None):
     st.title("Lay parquet")
-    st.write("Downloads all .mat files from the OneDrive and converts them to Parquet.")
-    downsampling = st.checkbox(f"Downsampling (one value per {ParquetConverter.samplerate} ms)", value=True)
+    st.write("Downloads the .mat files from the OneDrive and converts them to Parquet "
+             f"(downsampled to one value per {ParquetConverter.samplerate} ms).")
+    if converter is None:
+        converter = ParquetConverter()
 
-    if st.button("Start conversion"):
-        if converter is None:
-            converter = ParquetConverter()
-        converter.downsampling = downsampling
+    if st.button("Scan OneDrive"):
+        with st.spinner("Scanning the OneDrive ..."):
+            st.session_state.files = converter.scan_onedrive()
+            st.session_state.scan_time = time.strftime("%H:%M:%S")
 
+    files = st.session_state.get("files")
+    if not files:
+        st.info("Scan the OneDrive first to see which files are already converted.")
+        return
+    st.caption(f"Last scan: {st.session_state.scan_time}")
+
+    st.subheader("Status")
+    overview = st.empty()
+    show_overview(overview, files)
+
+    # selection: test days -> sessions of these days, by default everything that is not converted yet
+    st.subheader("Selection")
+    days = sorted({f["day"] for f in files})
+    files_of_day = {d: [f for f in files if f["day"] == d] for d in days}
+    chosen_days = st.multiselect(
+        "Test days", days,
+        default=[d for d in days if count_todo(files_of_day[d])],
+        format_func=lambda d: f"{d} · {files_text(files_of_day[d])}",
+    )
+
+    sessions = sorted({f["session"] for f in files if f["day"] in chosen_days})
+    files_of_session = {s: [f for f in files if f["session"] == s] for s in sessions}
+    chosen_sessions = st.multiselect(
+        "Sessions", sessions,
+        default=[s for s in sessions if count_todo(files_of_session[s])],
+        format_func=lambda s: f"{s} · {files_text(files_of_session[s])}",
+    )
+
+    reconvert = st.checkbox("Also download and convert files that are already converted again")
+    selected = [f for f in files if f["session"] in chosen_sessions and (reconvert or f["status"] in TODO_STATUS)]
+    size_mb = sum(f["size"] for f in selected) / 1e6
+    with st.expander(f"{len(selected)} {'file' if len(selected) == 1 else 'files'} selected ({size_mb:.0f} MB)"):
+        st.dataframe(file_table(selected), hide_index=True, width="stretch")
+
+    if st.button(f"Download and convert {len(selected)} files", type="primary", disabled=not selected):
         bar = st.empty()
-        bar.html(parquet_bar_html(0, 0, "Fetching file list from OneDrive ..."))
+        bar.html(parquet_bar_html(0, 0, "Starting ..."))
         last_done = 0
         pile_arrived = None       # time when the pile appeared
 
@@ -224,8 +329,16 @@ def main(converter=None):
             bar.html(parquet_bar_html(done, total, text, new_from=last_done, fall_elapsed=fall_elapsed))
             last_done = done
 
-        converter.convert_all(on_progress=update_bar)
-        st.success(f"Finished. Log: {converter.log_file}")
+        # convert_files updates the status of the selected files, they are the same entries as in 'files'
+        converter.convert_files(selected, on_progress=update_bar)
+        show_overview(overview, files)
+
+        failed = [f for f in selected if f["status"] in TODO_STATUS]
+        if failed:
+            st.warning(f"{len(selected) - len(failed)}/{len(selected)} files done, {len(failed)} failed.")
+            st.dataframe(file_table(failed), hide_index=True, width="stretch")
+        else:
+            st.success(f"All {len(selected)} files done.")
 
 
 if __name__ == "__main__":
